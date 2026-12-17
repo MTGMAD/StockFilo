@@ -1,0 +1,169 @@
+name: Recover release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to recover
+        required: true
+        type: string
+      source_run_id:
+        description: Run containing successful Windows and Linux packages
+        required: true
+        default: '50107271064'
+        type: string
+  push:
+    branches:
+      - 'recover/v*'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: recover-release-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  source:
+    name: Verify existing build provenance
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+      sha: ${{ steps.source.outputs.sha }}
+      run: ${{ steps.source.outputs.run }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      REQUESTED_TAG: ${{ inputs.tag }}
+      SOURCE_RUN_ID: ${{ inputs.source_run_id || '50107271064' }}
+    steps:
+      - name: Check original commit and successful platform jobs
+        id: source
+        run: |
+          tag="${REQUESTED_TAG:-${GITHUB_REF_NAME#recover/}}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]
+          sha="$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)"
+          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN_ID" > source-run.json
+          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN_ID/jobs?per_page=100" > source-jobs.json
+          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN_ID/artifacts" > source-artifacts.json
+          python3 - "$sha" "$tag" <<'PY'
+          import json, sys
+          run = json.load(open('source-run.json'))
+          if run['head_sha'] != sys.argv[1] or run['head_branch'] != sys.argv[2] or run['event'] != 'push':
+              raise SystemExit('Original builds must come from this exact release tag and commit')
+          jobs = {job['name']: job for job in json.load(open('source-jobs.json'))['jobs']}
+          required = ('Validate release', 'Windows x64', 'Linux x64', 'Linux x64 Snap', 'Linux x64 Flatpak')
+          if any(jobs.get(name, {}).get('conclusion') != 'success' for name in required):
+              raise SystemExit('Every reused platform and the validation job must have succeeded')
+          artifacts = json.load(open('source-artifacts.json'))['artifacts']
+          expected = {'windows-x64', 'linux-x64', 'linux-x64-snap', 'linux-x64-flatpak'}
+          if {artifact['name'] for artifact in artifacts} != expected or any(artifact['expired'] for artifact in artifacts):
+              raise SystemExit('Expected the four unexpired original platform artifacts')
+          PY
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "run=$SOURCE_RUN_ID" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+      - run: python3 scripts/check-release.py
+
+  macos:
+    name: macOS universal on Intel runner
+    needs: source
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - uses: tauri-apps/tauri-action@v0
+        with:
+          args: --target universal-apple-darwin --bundles dmg -- --locked
+          includeUpdaterJson: false
+          uploadPlainBinary: false
+      - name: Verify Apple Silicon and Intel architectures
+        run: lipo -verify_arch arm64 x86_64 src-tauri/target/universal-apple-darwin/release/bundle/macos/Stockfolio.app/Contents/MacOS/stockfolio
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+
+  draft:
+    name: Assemble all eight verified packages
+    needs: [source, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ needs.source.outputs.tag }}
+      SOURCE_SHA: ${{ needs.source.outputs.sha }}
+      SOURCE_RUN: ${{ needs.source.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+      - name: Download original Windows and Linux packages
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.source.outputs.run }}
+          path: downloaded-assets
+          merge-multiple: true
+      - name: Download recovered macOS package
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-universal
+          path: downloaded-assets/macos
+      - run: python3 scripts/check-release.py --assets downloaded-assets --output release-assets
+      - name: Create complete draft and record build provenance
+        run: |
+          [[ "$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)" == "$SOURCE_SHA" ]]
+          if gh release view "$RELEASE_TAG" --json isDraft > release-state.json 2> release-view-error.log; then
+            python3 -c 'import json; assert json.load(open("release-state.json"))["isDraft"], "Refusing to modify a published release"'
+            gh release edit "$RELEASE_TAG" --notes-file docs/release-notes.md
+          else
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Stockfolio $RELEASE_TAG" --notes-file docs/release-notes.md
+          fi
+          gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          Path('provenance.json').write_text(json.dumps({
+              'tag': os.environ['RELEASE_TAG'], 'source_sha': os.environ['SOURCE_SHA'],
+              'source_run': os.environ['SOURCE_RUN'], 'recovery_run': os.environ['GITHUB_RUN_ID'],
+          }, indent=2) + '\n')
+          PY
+          gh release view "$RELEASE_TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-provenance
+          path: provenance.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: complete-release
+          path: release-assets/*
+          if-no-files-found: error
+          compression-level: 0

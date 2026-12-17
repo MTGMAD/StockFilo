@@ -66,7 +66,7 @@ jobs:
             artifact: windows-x64
             args: --bundles nsis,msi -- --locked
           - name: macOS universal
-            runner: macos-latest
+            runner: macos-15-intel
             artifact: macos-universal
             args: --target universal-apple-darwin --bundles dmg -- --locked
           - name: Linux x64
