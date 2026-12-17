@@ -48,7 +48,7 @@ jobs:
               print('')
           else:
               recoveries = json.load(open('recovery-runs.json'))
-              branches = {f'recover/{sys.argv[1]}', f'recover-intel26/{sys.argv[1]}'}
+              branches = {f'recover/{sys.argv[1]}', f'recover-intel26/{sys.argv[1]}', f'verify/{sys.argv[1]}'}
               recovered = next((run for run in recoveries if run['conclusion'] == 'success' and run['event'] == 'push' and run['headBranch'] in branches), None)
               if recovered is None:
                   raise SystemExit('A successful complete release or recovery build is required')

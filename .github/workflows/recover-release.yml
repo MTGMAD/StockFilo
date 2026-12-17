@@ -17,10 +17,15 @@ on:
         type: choice
         default: macos-15-intel
         options: [macos-15-intel, macos-26-intel]
+      macos_run_id:
+        description: Optional existing run with a built Mac DMG to verify without recompiling
+        required: false
+        type: string
   push:
     branches:
       - 'recover/v*'
       - 'recover-intel26/v*'
+      - 'verify/v*'
 
 permissions:
   contents: read
@@ -42,11 +47,13 @@ jobs:
       tag: ${{ steps.source.outputs.tag }}
       sha: ${{ steps.source.outputs.sha }}
       run: ${{ steps.source.outputs.run }}
+      mac_run: ${{ steps.source.outputs.mac_run }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       REQUESTED_TAG: ${{ inputs.tag }}
       SOURCE_RUN_ID: ${{ inputs.source_run_id || '50107271064' }}
+      MACOS_RUN_ID: ${{ inputs.macos_run_id || (startsWith(github.ref_name, 'verify/') && '50118322178' || '') }}
     steps:
       - name: Check original commit and successful platform jobs
         id: source
@@ -75,6 +82,44 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "run=$SOURCE_RUN_ID" >> "$GITHUB_OUTPUT"
+          if [[ -n "$MACOS_RUN_ID" ]]; then
+            [[ "$MACOS_RUN_ID" =~ ^[0-9]+$ ]]
+            # Wait for the existing build; validate the build and artifact even
+            # when a later packaging check made that run red.
+            while [[ "$(gh api "repos/$GH_REPO/actions/runs/$MACOS_RUN_ID" --jq .status)" != completed ]]; do
+              echo "Waiting for existing macOS build $MACOS_RUN_ID"
+              sleep 20
+            done
+            gh api "repos/$GH_REPO/actions/runs/$MACOS_RUN_ID" > mac-run.json
+            gh api "repos/$GH_REPO/actions/runs/$MACOS_RUN_ID/jobs?per_page=100" > mac-jobs.json
+            gh api "repos/$GH_REPO/actions/runs/$MACOS_RUN_ID/artifacts" > mac-artifacts.json
+            mac_job="$(python3 - "$tag" <<'PY'
+          import json, sys
+          run = json.load(open('mac-run.json'))
+          branches = {f'recover/{sys.argv[1]}', f'recover-intel26/{sys.argv[1]}'}
+          if run['head_branch'] not in branches or run['event'] != 'push' or run['path'] != '.github/workflows/recover-release.yml':
+              raise SystemExit('Expected a trusted Mac recovery build for this release')
+          jobs = json.load(open('mac-jobs.json'))['jobs']
+          if not any(j['name'] == 'Verify existing build provenance' and j['conclusion'] == 'success' for j in jobs):
+              raise SystemExit('Original Mac build provenance must have passed')
+          job = next(j for j in jobs if j['name'] == 'macOS universal on Intel runner')
+          if not any(s['name'] == 'Run tauri-apps/tauri-action@v0' and s['conclusion'] == 'success' for s in job['steps']):
+              raise SystemExit('The Mac application and DMG must have built successfully')
+          artifacts = json.load(open('mac-artifacts.json'))['artifacts']
+          if not any(a['name'] == 'macos-universal' and not a['expired'] and a['size_in_bytes'] > 0 for a in artifacts):
+              raise SystemExit('Expected an unexpired Mac DMG artifact')
+          print(job['id'])
+          PY
+            )"
+            gh run view "$MACOS_RUN_ID" --job "$mac_job" --log > mac-build.log
+            python3 - "$sha" <<'PY'
+          from pathlib import Path
+          import sys
+          if f'ref: {sys.argv[1]}' not in Path('mac-build.log').read_text():
+              raise SystemExit('The compiled Mac app must have checked out this exact release commit')
+          PY
+          fi
+          echo "mac_run=$MACOS_RUN_ID" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           ref: ${{ steps.source.outputs.sha }}
@@ -83,6 +128,7 @@ jobs:
   macos:
     name: macOS universal on Intel runner
     needs: source
+    if: needs.source.outputs.mac_run == ''
     runs-on: ${{ inputs.runner || (startsWith(github.ref_name, 'recover-intel26/') && 'macos-26-intel' || 'macos-15-intel') }}
     steps:
       - uses: actions/checkout@v4
@@ -114,13 +160,48 @@ jobs:
           compression-level: 0
       - name: Verify Apple Silicon and Intel architectures
         run: |
-          binary=src-tauri/target/universal-apple-darwin/release/bundle/macos/Stockfolio.app/Contents/MacOS/stockfolio
+          binary=src-tauri/target/universal-apple-darwin/release/stockfolio
           lipo "$binary" -archs
           lipo "$binary" -verify_arch arm64 x86_64
 
+  verify-macos:
+    name: Verify the existing Mac DMG payload
+    needs: source
+    if: needs.source.outputs.mac_run != ''
+    runs-on: macos-15-intel
+    env:
+      RELEASE_TAG: ${{ needs.source.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.source.outputs.mac_run }}
+          name: macos-universal
+          path: macos-dmg
+      - name: Mount the distributed app and verify both architectures and version
+        run: |
+          image="$(find macos-dmg -name '*.dmg' -type f -print -quit)"
+          [[ -n "$image" ]]
+          mount="$RUNNER_TEMP/stockfolio-dmg-check"
+          mkdir -p "$mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
+          trap 'hdiutil detach "$mount"' EXIT
+          binary="$mount/Stockfolio.app/Contents/MacOS/stockfolio"
+          lipo "$binary" -archs
+          lipo "$binary" -verify_arch arm64 x86_64
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$mount/Stockfolio.app/Contents/Info.plist")"
+          [[ "$version" == "${RELEASE_TAG#v}" ]]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: macos-dmg/**/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+
   draft:
     name: Assemble all eight verified packages
-    needs: [source, macos]
+    needs: [source, macos, verify-macos]
+    if: always() && needs.source.result == 'success' && (needs.macos.result == 'success' || needs.verify-macos.result == 'success')
     runs-on: ubuntu-24.04
     concurrency:
       group: assemble-draft-${{ needs.source.outputs.tag }}
