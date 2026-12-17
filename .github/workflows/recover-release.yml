@@ -12,9 +12,15 @@ on:
         required: true
         default: '50107271064'
         type: string
+      runner:
+        description: Standard Intel macOS runner pool
+        type: choice
+        default: macos-15-intel
+        options: [macos-15-intel, macos-26-intel]
   push:
     branches:
       - 'recover/v*'
+      - 'recover-intel26/v*'
 
 permissions:
   contents: read
@@ -45,7 +51,7 @@ jobs:
       - name: Check original commit and successful platform jobs
         id: source
         run: |
-          tag="${REQUESTED_TAG:-${GITHUB_REF_NAME#recover/}}"
+          tag="${REQUESTED_TAG:-${GITHUB_REF_NAME#*/}}"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]
           sha="$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)"
@@ -77,7 +83,7 @@ jobs:
   macos:
     name: macOS universal on Intel runner
     needs: source
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner || (startsWith(github.ref_name, 'recover-intel26/') && 'macos-26-intel' || 'macos-15-intel') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -111,6 +117,9 @@ jobs:
     name: Assemble all eight verified packages
     needs: [source, macos]
     runs-on: ubuntu-24.04
+    concurrency:
+      group: assemble-draft-${{ needs.source.outputs.tag }}
+      cancel-in-progress: false
     permissions:
       contents: write
       actions: read

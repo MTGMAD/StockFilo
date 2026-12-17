@@ -40,15 +40,16 @@ jobs:
           gh api "repos/$GH_REPO/commits/$tag" --jq .sha > release-sha.txt
           sha="$(cat release-sha.txt)"
           gh run list --workflow release.yml --commit "$sha" --json conclusion,event,headSha > release-runs.json
-          gh run list --workflow recover-release.yml --branch "recover/$tag" --json databaseId,conclusion,event > recovery-runs.json
-          recovery_id="$(python3 - <<'PY'
-          import json
+          gh run list --workflow recover-release.yml --json databaseId,conclusion,event,headBranch > recovery-runs.json
+          recovery_id="$(python3 - "$tag" <<'PY'
+          import json, sys
           runs = json.load(open('release-runs.json'))
           if any(run['conclusion'] == 'success' and run['event'] == 'push' for run in runs):
               print('')
           else:
               recoveries = json.load(open('recovery-runs.json'))
-              recovered = next((run for run in recoveries if run['conclusion'] == 'success' and run['event'] == 'push'), None)
+              branches = {f'recover/{sys.argv[1]}', f'recover-intel26/{sys.argv[1]}'}
+              recovered = next((run for run in recoveries if run['conclusion'] == 'success' and run['event'] == 'push' and run['headBranch'] in branches), None)
               if recovered is None:
                   raise SystemExit('A successful complete release or recovery build is required')
               print(recovered['databaseId'])
