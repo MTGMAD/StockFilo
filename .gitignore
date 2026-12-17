@@ -45,3 +45,8 @@ secrets.key
 *.db-shm
 *.db.bak
 pre-v14-backup-*/
+
+# Release packaging output
+/release-assets/
+/downloaded-assets/
+__pycache__/

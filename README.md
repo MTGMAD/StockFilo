@@ -8,7 +8,7 @@
 
 A blazing-fast, privacy-first desktop app for tracking personal investments — built with Tauri 2 & React 19.
 
-[![License: ISC](https://img.shields.io/badge/License-ISC-blue.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Built with Tauri](https://img.shields.io/badge/Built%20with-Tauri%202-purple?logo=tauri)](https://tauri.app)
 [![React](https://img.shields.io/badge/React-19-61dafb?logo=react)](https://react.dev)
 [![Rust](https://img.shields.io/badge/Backend-Rust-orange?logo=rust)](https://www.rust-lang.org)
@@ -202,6 +202,8 @@ npm run tauri dev
 
 ## 📦 Building for Production
 
+Release downloads are available on the [GitHub Releases page](https://github.com/MTGMAD/StockFilo/releases): Windows x64 EXE/MSI, a universal macOS DMG (Apple Silicon and Intel), and Linux x64 DEB, RPM, AppImage, Snap, and Flatpak packages. Windows and macOS downloads are unsigned. See the [installation notes](docs/release-notes.md) for package-specific instructions.
+
 ```bash
 npm run tauri build
 ```
@@ -221,7 +223,7 @@ with the system package database. Extracting the package and running its binary
 does not install it:
 
 ```bash
-sudo apt install ./src-tauri/target/release/bundle/deb/Stockfolio_0.1.12_amd64.deb
+sudo apt install ./src-tauri/target/release/bundle/deb/Stockfolio_0.1.14_amd64.deb
 ```
 
 GNOME Software uses the packaged AppStream metadata to identify Stockfolio.
@@ -245,7 +247,7 @@ Pull requests are welcome. For major changes, open an issue first to discuss wha
 
 ## 📄 License
 
-Distributed under the ISC License. See [LICENSE](LICENSE) for more information.
+Distributed under the Apache License 2.0. See [LICENSE](LICENSE) for more information.
 
 ---
 

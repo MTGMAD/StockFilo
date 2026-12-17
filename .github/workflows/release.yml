@@ -1,222 +1,222 @@
 name: Release
 
-# Trigger: push a version tag  →  git tag v1.0.0 && git push origin v1.0.0
 on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  # ── Create the draft release ───────────────────────────────────────────────
-  create-release:
-    name: Create Release
-    runs-on: ubuntu-latest
+  validate:
+    name: Validate release
+    runs-on: ubuntu-24.04
     outputs:
-      release_id: ${{ steps.create.outputs.result }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Create draft GitHub release
-        id: create
-        uses: actions/github-script@v7
+      - uses: actions/setup-node@v4
         with:
-          script: |
-            const tag = context.ref.replace('refs/tags/', '');
-            const { data } = await github.rest.repos.createRelease({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              tag_name: tag,
-              name: `Stockfolio ${tag}`,
-              body: `## Stockfolio ${tag}\n\n` +
-                `### Windows\n` +
-                `- **Stockfolio_${tag.replace('v','')}_x64-setup.exe** — NSIS installer (recommended)\n` +
-                `- **Stockfolio_${tag.replace('v','')}_x64_en-US.msi** — MSI installer\n\n` +
-                `### macOS (unsigned)\n` +
-                `- **Stockfolio_${tag.replace('v','')}_universal.dmg** — Universal disk image (Apple Silicon + Intel)\n\n` +
-                `> **First launch:** Right-click the app → **Open**, then click **Open** in the dialog.\n` +
-                `> Or run in Terminal: \`xattr -cr /Applications/Stockfolio.app\`\n\n` +
-                `### Linux\n` +
-                `- **stockfolio_${tag.replace('v','')}_amd64.deb** — Debian/Ubuntu package\n` +
-                `- **stockfolio-${tag.replace('v','')}-1.x86_64.rpm** — Red Hat/Fedora package\n` +
-                `- **stockfolio_${tag.replace('v','')}_amd64.AppImage** — Portable app (any distro)\n` +
-                `- **stockfolio_${tag.replace('v','')}_amd64.snap** — Snap (install with \`sudo snap install --dangerous\`)\n\n` +
-                `> See the full changelog in [CHANGELOG.md](https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/CHANGELOG.md).`,
-              draft: true,
-              prerelease: false
-            });
-            return data.id;
-          result-encoding: string
-
-  # ── Windows build ──────────────────────────────────────────────────────────
-  build-windows:
-    name: Windows
-    needs: create-release
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
+          node-version: 24
           cache: npm
-
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-
-      - name: Install JS dependencies
-        run: npm ci
-
-      - name: Tauri build (Windows)
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          releaseId: ${{ needs.create-release.outputs.release_id }}
-          includeUpdaterJson: false
-
-  # ── macOS build (unsigned) ─────────────────────────────────────────────────
-  # App is unsigned — users must right-click → Open on first launch,
-  # or run: xattr -cr /Applications/Stockfolio.app
-  build-macos:
-    name: macOS
-    needs: create-release
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-
-      - name: Setup Rust stable + Apple targets
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - name: Install JS dependencies
-        run: npm ci
-
-      - name: Tauri build (macOS — universal binary, unsigned)
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SKIP_DEVSERVER_CHECK: true
-        with:
-          releaseId: ${{ needs.create-release.outputs.release_id }}
-          includeUpdaterJson: false
-          args: --target universal-apple-darwin
-
-  # ── Linux build ────────────────────────────────────────────────────────────
-  build-linux:
-    name: Linux
-    needs: create-release
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Linux system dependencies
+      - name: Check package versions and release tag
+        id: version
+        run: python3 scripts/check-release.py
+      - name: Test release completeness checks
+        run: python3 scripts/test-release.py
+      - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            appstream \
-            desktop-file-utils
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev
+      - run: npm ci
+      - run: npm audit --omit=dev
+      - run: npm run build
+      - name: Test Rust backend
+        working-directory: src-tauri
+        run: cargo test --locked --lib
+      - name: Audit Rust dependencies
+        working-directory: src-tauri
+        run: |
+          cargo install --locked cargo-audit
+          cargo audit
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+  build-desktop:
+    name: ${{ matrix.name }}
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            runner: windows-latest
+            artifact: windows-x64
+            args: --bundles nsis,msi
+          - name: macOS universal
+            runner: macos-latest
+            artifact: macos-universal
+            args: --target universal-apple-darwin --bundles dmg
+          - name: Linux x64
+            runner: ubuntu-22.04
+            artifact: linux-x64
+            args: --bundles deb,rpm,appimage
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
-
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install macOS targets
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-
-      - name: Install JS dependencies
-        run: npm ci
-
-      - name: Tauri build (Linux)
+      - name: Install Linux packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev patchelf appstream desktop-file-utils rpm
+      - run: npm ci
+      - name: Build installers
         uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPIMAGE_EXTRACT_AND_RUN: 1
-          NO_STRIP: 1
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: '1'
         with:
-          releaseId: ${{ needs.create-release.outputs.release_id }}
+          args: ${{ matrix.args }}
           includeUpdaterJson: false
-
+          uploadPlainBinary: false
       - name: Verify Debian software-center metadata
+        if: runner.os == 'Linux'
         run: python3 scripts/verify-deb.py src-tauri/target/release/bundle/deb/*.deb
+      - name: Verify macOS contains both architectures
+        if: runner.os == 'macOS'
+        run: lipo -verify_arch arm64 x86_64 src-tauri/target/universal-apple-darwin/release/bundle/macos/Stockfolio.app/Contents/MacOS/stockfolio
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            src-tauri/target/**/bundle/nsis/*-setup.exe
+            src-tauri/target/**/bundle/msi/*.msi
+            src-tauri/target/**/bundle/dmg/*.dmg
+            src-tauri/target/**/bundle/deb/*.deb
+            src-tauri/target/**/bundle/rpm/*.rpm
+            src-tauri/target/**/bundle/appimage/*.AppImage
 
-  # ── Linux Snap build ───────────────────────────────────────────────────────
-  # Same manifest and checks as ./stockfolio-linux-snap, built in LXD.
   build-snap:
-    name: Linux (Snap)
-    needs: create-release
+    name: Linux x64 Snap
+    needs: validate
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Audit dependencies
-        run: |
-          cargo install --locked cargo-audit
-          (cd src-tauri && cargo audit)
-          npm audit --omit=dev
-
       - name: Setup LXD
         uses: canonical/setup-lxd@v1
         with:
           channel: latest/stable
-
-      - name: Build snap
+      - name: Build Snap
         env:
-          SNAPCRAFT_BUILD_INFO: 1
+          SNAPCRAFT_BUILD_INFO: '1'
         run: |
           sudo snap install snapcraft --classic --channel=9.x/stable
           mkdir -p snap
           cp src-tauri/linux/snap/snapcraft.yaml snap/
           snapcraft pack --use-lxd
-
-      - name: Review snap and check Ubuntu Security Notices
+      - name: Review Snap and Ubuntu Security Notices
         run: |
           sudo snap install review-tools
-          snap_file="$(ls stockfolio_*.snap)"
-          review-tools.snap-review "$snap_file"
-          review-tools.check-notices "$snap_file" | python3 scripts/check-snap-notices.py
-          echo "SNAP_FILE=$snap_file" >> "$GITHUB_ENV"
-
-      - name: Upload snap to release
-        uses: actions/github-script@v7
+          for snap_file in stockfolio_*.snap; do
+            review-tools.snap-review "$snap_file"
+            review-tools.check-notices "$snap_file" | python3 scripts/check-snap-notices.py
+          done
+      - uses: actions/upload-artifact@v4
         with:
-          script: |
-            const fs = require('fs');
-            await github.rest.repos.uploadReleaseAsset({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              release_id: ${{ needs.create-release.outputs.release_id }},
-              name: process.env.SNAP_FILE,
-              data: fs.readFileSync(process.env.SNAP_FILE),
-            });
+          name: linux-x64-snap
+          path: stockfolio_*.snap
+          if-no-files-found: error
+          compression-level: 0
+
+  build-flatpak:
+    name: Linux x64 Flatpak
+    needs: validate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Flatpak tooling and runtimes
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive -y flathub org.gnome.Platform//51 org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//26.08
+      - run: npm ci
+      - name: Build distributable Flatpak
+        run: bash scripts/build-release-flatpak.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64-flatpak
+          path: release-assets/*.flatpak
+          if-no-files-found: error
+          compression-level: 0
+
+  draft-release:
+    name: Assemble complete draft release
+    needs: [validate, build-desktop, build-snap, build-flatpak]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: v${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: downloaded-assets
+          merge-multiple: true
+      - name: Check every package and generate checksums
+        run: python3 scripts/check-release.py --assets downloaded-assets --output release-assets
+      - name: Create or update draft release
+        run: |
+          # A manually dispatched branch build is validation only.
+          # A version tag is required before any release is created.
+          if [[ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then
+            echo "All packages built successfully. Push $RELEASE_TAG to create the draft release."
+            exit 0
+          fi
+          if gh release view "$RELEASE_TAG" --json isDraft > release-state.json 2> release-view-error.log; then
+            python3 -c 'import json; assert json.load(open("release-state.json"))["isDraft"], "Refusing to modify a published release"'
+            gh release edit "$RELEASE_TAG" --notes-file docs/release-notes.md
+          else
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Stockfolio $RELEASE_TAG" --notes-file docs/release-notes.md
+          fi
+          gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          gh release view "$RELEASE_TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: complete-release
+          path: release-assets/*
+          if-no-files-found: error
+          compression-level: 0
