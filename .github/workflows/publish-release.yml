@@ -1,0 +1,84 @@
+name: Publish verified release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag whose complete draft should be published
+        required: true
+        type: string
+  push:
+    branches:
+      - 'publish/v*'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Verify all downloads and publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      REQUESTED_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check release tag and successful build
+        shell: bash
+        run: |
+          tag="${REQUESTED_TAG:-${GITHUB_REF_NAME#publish/}}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          gh api "repos/$GH_REPO/commits/$tag" --jq .sha > release-sha.txt
+          sha="$(cat release-sha.txt)"
+          gh run list --workflow release.yml --commit "$sha" --json conclusion,event,headSha > release-runs.json
+          python3 - <<'PY'
+          import json
+          runs = json.load(open('release-runs.json'))
+          if not any(run['conclusion'] == 'success' and run['event'] == 'push' for run in runs):
+              raise SystemExit('The tagged commit must have a successful complete release build')
+          PY
+          gh release view "$tag" --json isDraft,assets > release.json
+          python3 - <<'PY'
+          import json
+          release = json.load(open('release.json'))
+          if not release['isDraft']:
+              raise SystemExit('Expected a draft release')
+          assets = release['assets']
+          suffixes = ('.exe', '.msi', '.dmg', '.deb', '.rpm', '.AppImage', '.snap', '.flatpak')
+          names = [asset['name'] for asset in assets]
+          if len(names) != 9 or names.count('SHA256SUMS') != 1:
+              raise SystemExit('Expected eight packages and SHA256SUMS')
+          if any(sum(name.endswith(suffix) for name in names) != 1 for suffix in suffixes):
+              raise SystemExit('A required platform package is missing or duplicated')
+          if any(asset['size'] <= 0 for asset in assets):
+              raise SystemExit('A release download is empty')
+          PY
+      - name: Download and verify every release asset
+        shell: bash
+        run: |
+          mkdir downloads
+          gh release download "$RELEASE_TAG" --dir downloads
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path('downloads')
+          lines = (root / 'SHA256SUMS').read_text().splitlines()
+          names = [line.split('  ', 1)[1] for line in lines]
+          packages = {path.name for path in root.iterdir() if path.name != 'SHA256SUMS'}
+          if len(names) != 8 or set(names) != packages:
+              raise SystemExit('Checksum manifest must cover exactly the eight release packages')
+          PY
+          (cd downloads && sha256sum --check SHA256SUMS)
+      - name: Publish verified draft
+        shell: bash
+        run: |
+          gh release edit "$RELEASE_TAG" --draft=false --latest
+          gh release view "$RELEASE_TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
