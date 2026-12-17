@@ -23,10 +23,10 @@ class ReleaseGateTests(unittest.TestCase):
             # Nested folders match upload-artifact/download-artifact output.
             directory = self.source / suffix[1:]
             directory.mkdir()
-            (directory / f"Stockfolio_0.1.14{suffix}").write_bytes(b"package contents")
+            (directory / f"Stockfolio_0.1.15{suffix}").write_bytes(b"package contents")
 
     def assemble(self):
-        release.assemble_assets(self.source, self.output, "0.1.14")
+        release.assemble_assets(self.source, self.output, "0.1.15")
 
     def test_complete_release_has_all_packages_and_matching_checksums(self):
         self.assemble()
@@ -44,13 +44,13 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_duplicate_package_rejected(self):
-        (self.source / "extra_0.1.14.exe").write_bytes(b"other executable")
+        (self.source / "extra_0.1.15.exe").write_bytes(b"other executable")
         with self.assertRaisesRegex(ValueError, "exactly one .exe"):
             self.assemble()
 
     def test_mixed_versions_rejected(self):
         path = next(self.source.rglob("*.msi"))
-        path.rename(path.with_name("Stockfolio_0.1.13.msi"))
+        path.rename(path.with_name("Stockfolio_0.1.14.msi"))
         with self.assertRaisesRegex(ValueError, "wrong version"):
             self.assemble()
 
@@ -61,7 +61,7 @@ class ReleaseGateTests(unittest.TestCase):
 
     def test_version_prefix_is_not_a_match(self):
         path = next(self.source.rglob("*.msi"))
-        path.rename(path.with_name("Stockfolio_0.1.140.msi"))
+        path.rename(path.with_name("Stockfolio_0.1.150.msi"))
         with self.assertRaisesRegex(ValueError, "wrong version"):
             self.assemble()
 
@@ -78,7 +78,7 @@ class ReleaseGateTests(unittest.TestCase):
 
     def test_wrong_release_tag_rejected(self):
         with self.assertRaisesRegex(ValueError, "does not match version"):
-            release.check_metadata(ref="refs/tags/v0.1.13")
+            release.check_metadata(ref="refs/tags/v0.1.14")
 
 
 if __name__ == "__main__":

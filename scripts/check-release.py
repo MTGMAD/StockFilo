@@ -32,6 +32,17 @@ def check_metadata(root=ROOT, ref=None):
     for group in ("dependencies", "devDependencies"):
         if package[group] != lock["packages"][""][group]:
             raise ValueError(f"package-lock.json {group} disagree with package.json")
+    for npm_name, rust_name in (
+        ("api", "tauri"),
+        ("plugin-dialog", "tauri-plugin-dialog"),
+        ("plugin-fs", "tauri-plugin-fs"),
+        ("plugin-notification", "tauri-plugin-notification"),
+        ("plugin-shell", "tauri-plugin-shell"),
+    ):
+        npm_version = lock["packages"][f"node_modules/@tauri-apps/{npm_name}"]["version"]
+        rust_versions = {p["version"] for p in cargo_lock["package"] if p["name"] == rust_name}
+        if len(rust_versions) != 1 or next(iter(rust_versions)).split(".")[:2] != npm_version.split(".")[:2]:
+            raise ValueError(f"Tauri versions must match: @tauri-apps/{npm_name} {npm_version}, {rust_name} {rust_versions}")
     if package["license"] != "Apache-2.0" or lock["packages"][""]["license"] != "Apache-2.0":
         raise ValueError("npm license metadata must match the Apache-2.0 LICENSE")
     metadata = ET.parse(root / "src-tauri/linux/com.stockfolio.app.metainfo.xml")

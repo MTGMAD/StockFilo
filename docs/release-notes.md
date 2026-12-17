@@ -1,8 +1,8 @@
-# Stockfolio 0.1.14
+# Stockfolio 0.1.15
 
 Track portfolios and investment research locally, with manual portfolios, brokerage connections, watchlists, charts, a portfolio journal, and optional sync to storage you control.
 
-This first GitHub release includes the existing 0.1.14 application and downloads for Windows, macOS, and Linux. See [CHANGELOG.md](https://github.com/MTGMAD/StockFilo/blob/v0.1.14/CHANGELOG.md) for the release highlights.
+This first GitHub release includes patched dependencies, aligned Tauri packages, and downloads for Windows, macOS, and Linux. See [CHANGELOG.md](https://github.com/MTGMAD/StockFilo/blob/v0.1.15/CHANGELOG.md) for the release highlights.
 
 ## Downloads
 

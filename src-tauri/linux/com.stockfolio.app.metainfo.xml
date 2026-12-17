@@ -38,6 +38,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.1.15" date="2026-12-17">
+      <description>
+        <p>Release Windows, universal macOS, and Linux packages with patched dependencies and aligned desktop API versions.</p>
+      </description>
+    </release>
     <release version="0.1.14" date="2026-11-17">
       <description>
         <p>Available as a Snap package. Update the SQLite and spreadsheet libraries to fix known vulnerabilities, and open earnings-call calendar invites from the Snap through the desktop's default handler.</p>

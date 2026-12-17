@@ -64,15 +64,15 @@ jobs:
           - name: Windows x64
             runner: windows-latest
             artifact: windows-x64
-            args: --bundles nsis,msi
+            args: --bundles nsis,msi -- --locked
           - name: macOS universal
             runner: macos-latest
             artifact: macos-universal
-            args: --target universal-apple-darwin --bundles dmg
+            args: --target universal-apple-darwin --bundles dmg -- --locked
           - name: Linux x64
             runner: ubuntu-22.04
             artifact: linux-x64
-            args: --bundles deb,rpm,appimage
+            args: --bundles deb,rpm,appimage -- --locked
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
