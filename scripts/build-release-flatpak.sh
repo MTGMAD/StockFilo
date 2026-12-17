@@ -38,5 +38,6 @@ flatpak-builder --user --force-clean --disable-updates --disable-rofiles-fuse \
   build-dir com.stockfolio.app.yml
 flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
   repo "$root/release-assets/Stockfolio_${version}_x86_64.flatpak" com.stockfolio.app
+ostree --repo="$build_root/verify-repo" init --mode=archive-z2
 flatpak build-import-bundle "$build_root/verify-repo" "$root/release-assets/Stockfolio_${version}_x86_64.flatpak"
 echo "Flatpak built from snapshot: $build_root"
