@@ -40,12 +40,29 @@ jobs:
           gh api "repos/$GH_REPO/commits/$tag" --jq .sha > release-sha.txt
           sha="$(cat release-sha.txt)"
           gh run list --workflow release.yml --commit "$sha" --json conclusion,event,headSha > release-runs.json
-          python3 - <<'PY'
+          gh run list --workflow recover-release.yml --branch "recover/$tag" --json databaseId,conclusion,event > recovery-runs.json
+          recovery_id="$(python3 - <<'PY'
           import json
           runs = json.load(open('release-runs.json'))
-          if not any(run['conclusion'] == 'success' and run['event'] == 'push' for run in runs):
-              raise SystemExit('The tagged commit must have a successful complete release build')
+          if any(run['conclusion'] == 'success' and run['event'] == 'push' for run in runs):
+              print('')
+          else:
+              recoveries = json.load(open('recovery-runs.json'))
+              recovered = next((run for run in recoveries if run['conclusion'] == 'success' and run['event'] == 'push'), None)
+              if recovered is None:
+                  raise SystemExit('A successful complete release or recovery build is required')
+              print(recovered['databaseId'])
           PY
+          )"
+          if [[ -n "$recovery_id" ]]; then
+            gh run download "$recovery_id" --name release-provenance --dir provenance
+            python3 - "$tag" "$sha" "$recovery_id" <<'PY'
+          import json, sys
+          provenance = json.load(open('provenance/provenance.json'))
+          if (provenance['tag'], provenance['source_sha'], provenance['recovery_run']) != tuple(sys.argv[1:]):
+              raise SystemExit('Recovered packages must match this exact release tag, commit, and recovery run')
+          PY
+          fi
           gh release view "$tag" --json isDraft,assets > release.json
           python3 - <<'PY'
           import json
@@ -80,5 +97,6 @@ jobs:
       - name: Publish verified draft
         shell: bash
         run: |
+          [[ "$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)" == "$(cat release-sha.txt)" ]]
           gh release edit "$RELEASE_TAG" --draft=false --latest
           gh release view "$RELEASE_TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
