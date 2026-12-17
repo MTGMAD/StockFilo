@@ -98,20 +98,25 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          cache-on-failure: true
+          cache-workspace-crates: true
       - run: npm ci
       - uses: tauri-apps/tauri-action@v0
         with:
           args: --target universal-apple-darwin --bundles dmg -- --locked
           includeUpdaterJson: false
           uploadPlainBinary: false
-      - name: Verify Apple Silicon and Intel architectures
-        run: lipo -verify_arch arm64 x86_64 src-tauri/target/universal-apple-darwin/release/bundle/macos/Stockfolio.app/Contents/MacOS/stockfolio
       - uses: actions/upload-artifact@v4
         with:
           name: macos-universal
           path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
           compression-level: 0
+      - name: Verify Apple Silicon and Intel architectures
+        run: |
+          binary=src-tauri/target/universal-apple-darwin/release/bundle/macos/Stockfolio.app/Contents/MacOS/stockfolio
+          lipo "$binary" -archs
+          lipo "$binary" -verify_arch arm64 x86_64
 
   draft:
     name: Assemble all eight verified packages
